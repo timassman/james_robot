@@ -137,6 +137,98 @@ Replace `J1`, `J3`, `J4` with the current values; only `joint2` moves.
 
 ---
 
+## Roomba base
+
+Status: the joystick chain (Xbox controller → `/joy` → `/cmd_vel`) works. Connecting
+`create_driver` to the Roomba 500 is not tested yet.
+
+The Roomba driver comes from the upstream `create_robot` packages (apt, `ros-humble-create-*`).
+The joystick configuration is James-specific and lives in
+`james_bringup/config/teleop_xbox360.yaml` instead of the `create_bringup` one (right stick,
+no deadman):
+
+| Control | Action |
+|---|---|
+| Hold **A** | Deadman: `cmd_vel` is only published while A is held |
+| Left stick up/down | Forward/backward, at most 0.2 m/s |
+| Left stick left/right | Turn, at most 1.0 rad/s (left = counterclockwise) |
+
+The controller is read with `joy_linux` from `/dev/input/js0`. The standard Humble `joy_node`
+uses SDL2, which needs `/dev/input/event*` and udev; the container gets neither.
+
+### Step by step
+
+Prerequisite: the Jetson is on and the container is running with the wired Xbox 360
+controller plugged in — see "Daily startup" in the
+[james_docker](https://github.com/timassman/james_docker) README. Sync this repo (see
+Development workflow below); no build is needed, the nodes read the config file directly.
+
+**0. Once per container — install the missing packages**
+
+Until the next image build, the image lacks `joy_linux` and `ros2 run`, and `joy_linux`
+needs a newer `diagnostic_updater` than the image has:
+
+```bash
+docker exec -it robojames bash
+sudo apt-get update
+sudo apt-get install -y ros-humble-joy-linux ros-humble-ros2run ros-humble-diagnostic-updater
+```
+
+The packages survive a container restart, but are gone when `run.sh` recreates the container.
+
+**1. Container terminal 1 — controller to `/joy`**
+
+```bash
+docker exec -it robojames bash
+CFG=~/git/james_robot/james_bringup/config/teleop_xbox360.yaml
+ros2 run joy_linux joy_linux_node --ros-args --params-file $CFG
+```
+
+Expected output: `Opened joystick: /dev/input/js0`. Pressing buttons prints nothing here.
+
+**2. Container terminal 2 — `/joy` to `/cmd_vel`**
+
+```bash
+docker exec -it robojames bash
+CFG=~/git/james_robot/james_bringup/config/teleop_xbox360.yaml
+ros2 run joy_teleop joy_teleop --ros-args --params-file $CFG
+```
+
+**3. Container terminal 3 — check**
+
+```bash
+docker exec -it robojames bash
+ros2 topic hz /joy                           # ~20 Hz, also when nothing is pressed
+ros2 topic echo /cmd_vel
+```
+
+Nothing appears on `/cmd_vel` until A is held; then `linear.x` follows the left stick up to
+0.2 and `angular.z` up to 1.0. Releasing A stops the messages without a final zero message:
+`create_driver` stops the robot by itself 0.2 s after the last `cmd_vel`
+(`latch_cmd_duration`).
+
+### Troubleshooting
+
+**`/dev/input/js0` missing in the container**
+
+The controller was not plugged in when `run.sh` created the container: devices are only
+passed in at creation. Plug it in and run `run.sh` again.
+
+**Errors from the ROS 2 command line**
+
+`invalid choice: 'run'`, `error while loading shared libraries` and
+`xmlrpc.client.Fault: ... !rclpy.ok()` are container issues, not Roomba issues: see
+Troubleshooting in the james_docker README.
+
+**Harmless**
+
+- The Xbox logo keeps blinking — the Jetson kernel is built without xpad LED support
+  (`CONFIG_JOYSTICK_XPAD_LEDS`), so the controller never gets a player number. Input works.
+- `Couldn't open joystick force feedback: Bad file descriptor` — no rumble: the kernel is
+  built without `CONFIG_JOYSTICK_XPAD_FF`.
+
+---
+
 ## Robot model (james_description)
 
 `james.urdf.xacro` combines the beer crate (boxes; the measurements are at the top of
@@ -179,4 +271,4 @@ The `source` applies to that terminal only; without it, `ros2 launch` uses the o
 ## Known issues
 
 - `james.launch.py` still includes `rtabmap_kinect_xbox_360.launch.py`, which does not
-  exist (old Kinect setup). Start the Roomba directly with `create_bringup` instead.
+  exist (old Kinect setup). Do not use it; see Roomba base for the current state.

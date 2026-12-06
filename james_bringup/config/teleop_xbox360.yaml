@@ -1,0 +1,30 @@
+# Joystick teleop for the Roomba with a wired Xbox 360 controller.
+#
+# joy_linux_node reads /dev/input/js0 (the Humble joy_node uses SDL2 and needs
+# /dev/input/event*, which the container does not get). Button and axis indices
+# follow the xpad driver: axes 0/1 = left stick, button 0 = A.
+#
+# Hold A (deadman) and steer with the left stick. Releasing A stops cmd_vel, and
+# create_driver stops the robot 0.2 s after the last message (latch_cmd_duration).
+
+joy_node:
+  ros__parameters:
+    dev: /dev/input/js0
+    deadzone: 0.1
+
+joy_teleop:
+  ros__parameters:
+    drive:
+      type: topic
+      interface_type: geometry_msgs/msg/Twist
+      topic_name: cmd_vel
+      deadman_buttons: [0]  # A
+      axis_mappings:
+        linear-x:
+          axis: 1  # left stick up/down
+          scale: 0.2  # m/s; Roomba maximum is 0.5, conservative for the first drives
+          offset: 0.0
+        angular-z:
+          axis: 0  # left stick left/right
+          scale: 1.0  # rad/s
+          offset: 0.0
