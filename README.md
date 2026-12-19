@@ -139,8 +139,8 @@ Replace `J1`, `J3`, `J4` with the current values; only `joint2` moves.
 
 ## Roomba base
 
-Status: the joystick chain (Xbox controller → `/joy` → `/cmd_vel`) works. Connecting
-`create_driver` to the Roomba 500 is not tested yet.
+Status: driving the Roomba 500 with the Xbox controller works (`create_driver`, tested
+2026-12-19).
 
 The Roomba driver comes from the upstream `create_robot` packages (apt, `ros-humble-create-*`).
 The joystick configuration is James-specific and lives in
@@ -160,8 +160,9 @@ uses SDL2, which needs `/dev/input/event*` and udev; the container gets neither.
 
 Prerequisite: the Jetson is on and the container is running with the wired Xbox 360
 controller plugged in — see "Daily startup" in the
-[james_docker](https://github.com/timassman/james_docker) README. Sync this repo (see
-Development workflow below); no build is needed, the nodes read the config file directly.
+[james_docker](https://github.com/timassman/james_docker) README. All commands below run on
+the Jetson, inside the container. Sync this repo (see Development workflow below); no build
+is needed, the nodes read the config file directly.
 
 **0. Once per container — install the missing packages**
 
@@ -176,7 +177,52 @@ sudo apt-get install -y ros-humble-joy-linux ros-humble-ros2run ros-humble-diagn
 
 The packages survive a container restart, but are gone when `run.sh` recreates the container.
 
-**1. Container terminal 1 — controller to `/joy`**
+**1. Container terminal 1 — start the driver**
+
+```bash
+docker exec -it robojames bash
+ros2 run create_driver create_driver --ros-args -p dev:=/dev/roomba -p robot_model:=CREATE_2
+```
+
+Expected output: `"CREATE_2" selected`, `Connection established.`, the battery level and
+`Ready.`
+
+- `dev`: `/dev/roomba` is the fixed udev name of the Roomba's USB serial cable. The driver
+  default `/dev/ttyUSB0` is not stable: the arm's cable is a `ttyUSB` device as well.
+- `robot_model`: this Roomba 500 works with the Create 2 protocol (115200 baud, odometry
+  from the wheel encoders). `CREATE_1` would use 57600 baud.
+
+The driver switches the Roomba to Full mode: the cliff and wheel-drop sensors do not stop
+it, and it does not charge. Stop the driver with Ctrl-C; it then switches the Roomba back
+to normal operation.
+
+**2. Container terminal 2 — check the connection**
+
+```bash
+docker exec -it robojames bash
+ros2 topic echo --once /battery/voltage          # about 16 V when charged
+ros2 topic echo --once /battery/charge_ratio     # 0.0 - 1.0
+ros2 topic hz /odom                              # 10 Hz
+ros2 topic echo /mode create_msgs/msg/Mode       # mode: 3 (Full)
+```
+
+Give the message type for `/mode`; without it `echo` may fail with
+`Could not determine the type for the passed topic`.
+
+**3. Container terminal 2 — drive without the controller**
+
+The robot moves. Run one command at a time:
+
+```bash
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{linear: {x: 0.05}}"   # slowly forward
+ros2 topic pub -r 10 /cmd_vel geometry_msgs/msg/Twist "{angular: {z: 0.5}}"   # turn left on the spot
+```
+
+Ctrl-C stops the robot: `create_driver` stops by itself 0.2 s after the last `cmd_vel`
+(`latch_cmd_duration`), hence the repeat rate `-r 10`. `ros2 topic echo /odom --field
+pose.pose` shows the position change.
+
+**4. Container terminal 3 — controller to `/joy`**
 
 ```bash
 docker exec -it robojames bash
@@ -186,7 +232,7 @@ ros2 run joy_linux joy_linux_node --ros-args --params-file $CFG
 
 Expected output: `Opened joystick: /dev/input/js0`. Pressing buttons prints nothing here.
 
-**2. Container terminal 2 — `/joy` to `/cmd_vel`**
+**5. Container terminal 4 — `/joy` to `/cmd_vel`**
 
 ```bash
 docker exec -it robojames bash
@@ -194,18 +240,18 @@ CFG=~/git/james_robot/james_bringup/config/teleop_xbox360.yaml
 ros2 run joy_teleop joy_teleop --ros-args --params-file $CFG
 ```
 
-**3. Container terminal 3 — check**
+Hold A and steer with the left stick. Releasing A stops the messages without a final zero
+message; the driver then stops the robot after 0.2 s.
+
+To check the controller chain without driving, leave the driver off and run in terminal 2:
 
 ```bash
-docker exec -it robojames bash
 ros2 topic hz /joy                           # ~20 Hz, also when nothing is pressed
 ros2 topic echo /cmd_vel
 ```
 
 Nothing appears on `/cmd_vel` until A is held; then `linear.x` follows the left stick up to
-0.2 and `angular.z` up to 1.0. Releasing A stops the messages without a final zero message:
-`create_driver` stops the robot by itself 0.2 s after the last `cmd_vel`
-(`latch_cmd_duration`).
+0.2 and `angular.z` up to 1.0.
 
 ### Troubleshooting
 
@@ -213,6 +259,12 @@ Nothing appears on `/cmd_vel` until A is held; then `linear.x` follows the left 
 
 The controller was not plugged in when `run.sh` created the container: devices are only
 passed in at creation. Plug it in and run `run.sh` again.
+
+**`docker exec` reports that the container is not running**
+
+The command ran on the laptop, which has its own stopped `robojames` container; `ros2 topic`
+then finds no Roomba topics either. Log in to the Jetson first (`ssh jetson-orin`, see
+"Daily startup" in the james_docker README).
 
 **Errors from the ROS 2 command line**
 
