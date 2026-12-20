@@ -139,10 +139,15 @@ Replace `J1`, `J3`, `J4` with the current values; only `joint2` moves.
 
 ## Roomba base
 
-Status: driving the Roomba 500 with the Xbox controller works (`create_driver`, tested
-2026-12-19).
+Status: driving the Roomba 500 with the Xbox controller in Safe mode works (`create_driver`,
+tested 2026-12-19).
 
-The Roomba driver comes from the upstream `create_robot` packages (apt, `ros-humble-create-*`).
+The Roomba driver is `create_driver` from a fork of `create_robot`
+([timassman/create_robot](https://github.com/timassman/create_robot), branch `humble-james`).
+The fork drives in Safe mode (see Safe mode below) and adds a `resume` service. The image
+still contains the upstream driver (apt, `ros-humble-create-*`), which drives in Full mode;
+until the image gets the fork, build it yourself (step 0b).
+
 The joystick configuration is James-specific and lives in
 `james_bringup/config/teleop_xbox360.yaml` instead of the `create_bringup` one (right stick,
 no deadman):
@@ -177,24 +182,40 @@ sudo apt-get install -y ros-humble-joy-linux ros-humble-ros2run ros-humble-diagn
 
 The packages survive a container restart, but are gone when `run.sh` recreates the container.
 
+**0b. Once — build the driver fork**
+
+```bash
+# On the laptop, from james_docker:
+./sync_to_jetson.sh create_robot
+
+# Inside the container (takes about 1.5 minutes):
+cd ~/git/create_robot
+colcon build --packages-select create_driver
+```
+
+`~/git` lives on the Jetson itself, so the build survives recreating the container. A colcon
+warning about packages in the workspace that were not built is harmless.
+
 **1. Container terminal 1 — start the driver**
 
 ```bash
 docker exec -it robojames bash
+source ~/git/create_robot/install/local_setup.bash
 ros2 run create_driver create_driver --ros-args -p dev:=/dev/roomba -p robot_model:=CREATE_2
 ```
 
-Expected output: `"CREATE_2" selected`, `Connection established.`, the battery level and
-`Ready.`
+Expected output: `"CREATE_2" selected`, `Connection established.`, `Mode set to SAFE`, the
+battery level and `Ready.` Without the `source`, `ros2 run` starts the upstream driver from
+the image (Full mode, no `resume` service); `ros2 pkg prefix create_driver` shows which one
+the terminal uses.
 
 - `dev`: `/dev/roomba` is the fixed udev name of the Roomba's USB serial cable. The driver
   default `/dev/ttyUSB0` is not stable: the arm's cable is a `ttyUSB` device as well.
 - `robot_model`: this Roomba 500 works with the Create 2 protocol (115200 baud, odometry
   from the wheel encoders). `CREATE_1` would use 57600 baud.
 
-The driver switches the Roomba to Full mode: the cliff and wheel-drop sensors do not stop
-it, and it does not charge. Stop the driver with Ctrl-C; it then switches the Roomba back
-to normal operation.
+The driver switches the Roomba to Safe mode, see Safe mode below. Stop the driver with
+Ctrl-C; it then switches the Roomba back to normal operation and the Roomba beeps once.
 
 **2. Container terminal 2 — check the connection**
 
@@ -203,7 +224,7 @@ docker exec -it robojames bash
 ros2 topic echo --once /battery/voltage          # about 16 V when charged
 ros2 topic echo --once /battery/charge_ratio     # 0.0 - 1.0
 ros2 topic hz /odom                              # 10 Hz
-ros2 topic echo /mode create_msgs/msg/Mode       # mode: 3 (Full)
+ros2 topic echo /mode create_msgs/msg/Mode       # mode: 2 (Safe)
 ```
 
 Give the message type for `/mode`; without it `echo` may fail with
@@ -253,7 +274,43 @@ ros2 topic echo /cmd_vel
 Nothing appears on `/cmd_vel` until A is held; then `linear.x` follows the left stick up to
 0.2 and `angular.z` up to 1.0.
 
+### Safe mode
+
+The driver drives the Roomba in Safe mode of the iRobot Open Interface. In Safe mode the
+Roomba watches its own sensors: on a lifted wheel, a cliff (from the OI spec, not tested
+yet) or a powered charger it stops its motors and drops to Passive mode. This also works
+when the driver or the Jetson fails: with the driver killed (`kill -9`) while the Roomba was
+turning, lifting a wheel stopped it. The bumpers do not stop it, which matters because the
+crate presses them. The Roomba does not charge in Safe mode.
+
+To drive again after a stop, call the `resume` service in a free container terminal:
+
+```bash
+ros2 service call /resume std_srvs/srv/Trigger
+```
+
+It answers `success=True` only when the Roomba reports Safe mode again.
+
+| Event | Driver log | To drive again |
+|---|---|---|
+| Wheel lifted, standing still or driving | `Safety stop: robot dropped from SAFE to PASSIVE` | Put the wheel down, call `resume` |
+| `resume` with the wheel still lifted | `Mode set to SAFE`, after about 3 s `Safety stop` again; in those 3 s the Roomba can drive | Put the wheel down, call `resume` |
+| Charger plugged in | `Safety stop`; the Roomba charges | Unplug, see the next row |
+| Charger unplugged | Within 1 s `No sensor data from the robot ... probably asleep`; `resume` refuses | Press Clean once to wake the Roomba (`Sensor data from the robot is back`), call `resume` |
+
+A sleeping Roomba ignores all serial commands; only a button wakes it. Whenever the driver
+reports `No sensor data`, the values it publishes are stale and the serial status in
+`/diagnostics` is ERROR.
+
+With `-p oi_mode:=full` the driver uses Full mode instead: no safety checks at all and no
+charging. Use it only with the Roomba on blocks (hanging wheels count as lifted) or when the
+cliff sensors stop it without reason.
+
 ### Troubleshooting
+
+**The Roomba does not drive**
+
+Look for `Safety stop` or `No sensor data` in the driver log in terminal 1, see Safe mode.
 
 **`/dev/input/js0` missing in the container**
 
