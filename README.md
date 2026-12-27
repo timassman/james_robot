@@ -40,7 +40,7 @@ Power the arm first: 12 V supply + switch on the controller board.
 
 ```bash
 docker exec -it robojames bash
-source ~/git/james_robot/install/local_setup.bash
+source ~/git/install/local_setup.bash
 ros2 launch james_bringup arm.launch.py
 ```
 
@@ -189,8 +189,8 @@ The packages survive a container restart, but are gone when `run.sh` recreates t
 ./sync_to_jetson.sh create_robot
 
 # Inside the container (takes about 1.5 minutes):
-cd ~/git/create_robot
-colcon build --packages-select create_driver
+cd ~/git
+colcon build --symlink-install --packages-select create_driver
 ```
 
 `~/git` lives on the Jetson itself, so the build survives recreating the container. A colcon
@@ -200,7 +200,7 @@ warning about packages in the workspace that were not built is harmless.
 
 ```bash
 docker exec -it robojames bash
-source ~/git/create_robot/install/local_setup.bash
+source ~/git/install/local_setup.bash
 ros2 run create_driver create_driver --ros-args -p dev:=/dev/roomba -p robot_model:=CREATE_2
 ```
 
@@ -247,7 +247,7 @@ pose.pose` shows the position change.
 
 ```bash
 docker exec -it robojames bash
-CFG=~/git/james_robot/james_bringup/config/teleop_xbox360.yaml
+CFG=~/git/src/james_robot/james_bringup/config/teleop_xbox360.yaml
 ros2 run joy_linux joy_linux_node --ros-args --params-file $CFG
 ```
 
@@ -257,7 +257,7 @@ Expected output: `Opened joystick: /dev/input/js0`. Pressing buttons prints noth
 
 ```bash
 docker exec -it robojames bash
-CFG=~/git/james_robot/james_bringup/config/teleop_xbox360.yaml
+CFG=~/git/src/james_robot/james_bringup/config/teleop_xbox360.yaml
 ros2 run joy_teleop joy_teleop --ros-args --params-file $CFG
 ```
 
@@ -368,10 +368,10 @@ the `~/git` mount work is described in Scenario H of the
 ./sync_to_jetson.sh james_robot
 
 # Inside the container:
-cd ~/git/james_robot
+cd ~/git
 colcon build --symlink-install --packages-select james_bringup
 source install/local_setup.bash
-ros2 pkg prefix james_bringup     # expect /home/james/git/james_robot/install/james_bringup
+ros2 pkg prefix james_bringup     # expect /home/james/git/install/james_bringup
 ```
 
 The `source` applies to that terminal only; without it, `ros2 launch` uses the older
